@@ -1,0 +1,22 @@
+# Python / env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 大型训练数据与中间缓存（仅保留 val_ids 与演示集）
+data/
+data_raw/
+runs/*
+!runs/val_ids_540.txt
+runs/pretrained/
+*.pt
+*.pth
+
+# 上传/打包产物
+*.zip
+!.gitkeep
+
+# 临时输出
+out/_*
+*.log
