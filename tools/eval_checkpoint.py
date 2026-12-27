@@ -28,6 +28,8 @@ ROWS = "data/labels_all.csv"
 def detect_arch(sd):
     if "features.0.0.weight" in sd:
         return "convnext_tiny"
+    if "layer1.0.conv3.weight" in sd:
+        return "resnet50"
     if "layer1.2.conv1.weight" in sd:
         return "resnet34"
     return "resnet18"

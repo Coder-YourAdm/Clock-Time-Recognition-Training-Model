@@ -10,17 +10,16 @@ infer.py —— 指针式钟表批量推理（单文件自包含版，不依赖�
     test_00002.jpg,12:00
     image_id = 图片完整文件名（含后缀）；pred_time = 12 小时制 HH:MM（两位补零，00 写作 12）。
 
-默认模型：5 个 ImageNet 预训练微调 ResNet（ResNet18×2 + ResNet34×3）概率融合（--model res）
-    ① runs/resnet_best.pt（ResNet18@320 EMA）       输入 320 → softmax ×0.15
-    ② runs/resnet384d.pt（ResNet18@384 raw）        输入 240 → softmax ×0.05
-    ③ runs/r34_320c.pt（ResNet34@320 第 6 轮 raw）  输入 336 → softmax ×0.05
-    ④ runs/r34_384a.pt（ResNet34@384 第 3 轮 raw）  输入 336 → softmax ×0.20
-    ⑤ runs/r34_320d.pt（ResNet34@320 第 3 轮 raw）  输入 336 → softmax ×0.55
-    加权平均后 argmax；验证集 156/540 = 28.89%（≤5 分钟 40.74%），
-    独立演示集 200 张 61/200 = 30.50%（≤5 分钟 41.50%）。
-    融合列表由 --res-ens 控制，格式 "权重@边长:占比,..."（同一权重可写 @336+352 多视图）；
-    传 --res-ens "" 则退回旧版单/三权重分支。
-    权重加载自动识别 ResNet18 / ResNet34 / ConvNeXt-Tiny（按 state_dict 键名）。
+默认模型：3 个 ImageNet 预训练 ResNet34 权重、4 路视图概率融合（--model res）
+    ① runs/r34_352a.pt.ema（ResNet34@352 新种子+旋转增强 EMA） 输入 368 → softmax ×0.50
+    ② runs/r34_384b.pt.ema（ResNet34@384 续训 EMA）            输入 400 → softmax ×0.30
+    ③ runs/r34_384b.pt.ema（同上，另一尺度视图）                输入 336 → softmax ×0.10
+    ④ runs/r34_320d.pt（ResNet34@320 续训 raw）                输入 336 → softmax ×0.10
+    加权平均后 argmax；验证集 160/540 = 29.63%（≤5 分钟 41.30%），
+    独立演示集 200 张 65/200 = 32.50%（≤5 分钟 43.00%）。
+    融合列表由 --res-ens 控制，格式 "权重@边长:占比,..."（同一权重可写 @336+400 多视图）；
+    传 --res-ens "" 则退回旧版 --res-weights 单/三权重分支。
+    权重加载自动识别 ResNet18 / ResNet34 / ResNet50 / ConvNeXt-Tiny（按 state_dict 键名）。
     不依赖表盘定位框。也支持 --model ens（ResNet18 + ClsNetFCN 集成）、
     --model cls（仅 ClsNetFCN）/ --model reg（旧角度回归分支）。
 环境：pip install torch opencv-python-headless numpy
@@ -30,11 +29,10 @@ import csv
 import math
 
 DEFAULT_RES_ENS = (
-    "runs/resnet_best.pt@320:0.15,"
-    "runs/resnet384d.pt@240:0.05,"
-    "runs/r34_320c.pt@336:0.05,"
-    "runs/r34_384a.pt@336:0.20,"
-    "runs/r34_320d.pt@336:0.55"
+    "runs/r34_352a.pt.ema@368:0.50,"
+    "runs/r34_384b.pt.ema@400:0.30,"
+    "runs/r34_384b.pt.ema@336:0.10,"
+    "runs/r34_320d.pt@336:0.10"
 )
 import os
 import sys
@@ -248,6 +246,63 @@ class _CNBlock(nn.Module):
         return x + self.layer_scale * self.block(x)
 
 
+class _RBottleneck(nn.Module):
+    expansion = 4
+
+    def __init__(self, in_ch, out_ch, stride=1, downsample=None):
+        super().__init__()
+        self.conv1 = nn.Conv2d(in_ch, out_ch, 1, bias=False)
+        self.bn1 = nn.BatchNorm2d(out_ch)
+        self.conv2 = nn.Conv2d(out_ch, out_ch, 3, stride, 1, bias=False)
+        self.bn2 = nn.BatchNorm2d(out_ch)
+        self.conv3 = nn.Conv2d(out_ch, out_ch * 4, 1, bias=False)
+        self.bn3 = nn.BatchNorm2d(out_ch * 4)
+        self.downsample = downsample
+        self.relu = nn.ReLU(inplace=True)
+
+    def forward(self, x):
+        identity = x
+        out = self.relu(self.bn1(self.conv1(x)))
+        out = self.relu(self.bn2(self.conv2(out)))
+        out = self.bn3(self.conv3(out))
+        if self.downsample is not None:
+            identity = self.downsample(x)
+        return self.relu(out + identity)
+
+
+class ResNet50Cls(nn.Module):
+    """自包含 ResNet50（Bottleneck 3/4/6/3，1 通道灰度，720 类头），与 train_resnet.py 一致。"""
+    def __init__(self, num_classes=720, in_ch=1):
+        super().__init__()
+        self.conv1 = nn.Conv2d(in_ch, 64, 7, 2, 3, bias=False)
+        self.bn1 = nn.BatchNorm2d(64)
+        self.relu = nn.ReLU(inplace=True)
+        self.maxpool = nn.MaxPool2d(3, 2, 1)
+        self.layer1 = self._make(64, 64, 3, 1)
+        self.layer2 = self._make(256, 128, 4, 2)
+        self.layer3 = self._make(512, 256, 6, 2)
+        self.layer4 = self._make(1024, 512, 3, 2)
+        self.avgpool = nn.AdaptiveAvgPool2d(1)
+        self.fc = nn.Linear(2048, num_classes)
+
+    def _make(self, in_ch, out_ch, blocks, stride):
+        down = None
+        if stride != 1 or in_ch != out_ch * 4:
+            down = nn.Sequential(
+                nn.Conv2d(in_ch, out_ch * 4, 1, stride, bias=False),
+                nn.BatchNorm2d(out_ch * 4),
+            )
+        layers = [_RBottleneck(in_ch, out_ch, stride, down)]
+        for _ in range(1, blocks):
+            layers.append(_RBottleneck(out_ch * 4, out_ch))
+        return nn.Sequential(*layers)
+
+    def forward(self, x):
+        x = self.maxpool(self.relu(self.bn1(self.conv1(x))))
+        x = self.layer4(self.layer3(self.layer2(self.layer1(x))))
+        return self.fc(self.avgpool(x).flatten(1))
+
+
 class ConvNeXtTinyCls(nn.Module):
     """自包含 ConvNeXt-Tiny（1 通道灰度输入，720 类时间头），与 train_resnet.py 权重一致。"""
     def __init__(self, num_classes=720, in_ch=1):
@@ -276,10 +331,12 @@ class ConvNeXtTinyCls(nn.Module):
 
 
 def load_res_weights(path):
-    """加载 ResNet18 / ResNet34 / ConvNeXt-Tiny 权重（按 state_dict 键名自动识别）。"""
+    """加载 ResNet18 / ResNet34 / ResNet50 / ConvNeXt-Tiny 权重（按 state_dict 键名自动识别）。"""
     sd = torch.load(path, map_location="cpu")
     if "features.0.0.weight" in sd:
         m = ConvNeXtTinyCls()
+    elif "layer1.0.conv3.weight" in sd:
+        m = ResNet50Cls()
     else:
         blocks = (3, 4, 6, 3) if "layer1.2.conv1.weight" in sd else (2, 2, 2, 2)
         m = ResNetCls(blocks=blocks)

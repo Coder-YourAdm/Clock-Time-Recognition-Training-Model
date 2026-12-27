@@ -79,6 +79,64 @@ class ResNet34(ResNet18):
         super().__init__(num_classes=num_classes, in_ch=in_ch, blocks=(3, 4, 6, 3))
 
 
+class Bottleneck(nn.Module):
+    """ResNet50 瓶颈块：1x1 降维 -> 3x3 -> 1x1 升维(x4)，带投影 shortcut。"""
+    expansion = 4
+
+    def __init__(self, in_ch, out_ch, stride=1, downsample=None):
+        super().__init__()
+        self.conv1 = nn.Conv2d(in_ch, out_ch, 1, bias=False)
+        self.bn1 = nn.BatchNorm2d(out_ch)
+        self.conv2 = nn.Conv2d(out_ch, out_ch, 3, stride, 1, bias=False)
+        self.bn2 = nn.BatchNorm2d(out_ch)
+        self.conv3 = nn.Conv2d(out_ch, out_ch * 4, 1, bias=False)
+        self.bn3 = nn.BatchNorm2d(out_ch * 4)
+        self.downsample = downsample
+        self.relu = nn.ReLU(inplace=True)
+
+    def forward(self, x):
+        identity = x
+        out = self.relu(self.bn1(self.conv1(x)))
+        out = self.relu(self.bn2(self.conv2(out)))
+        out = self.bn3(self.conv3(out))
+        if self.downsample is not None:
+            identity = self.downsample(x)
+        return self.relu(out + identity)
+
+
+class ResNet50(nn.Module):
+    """自包含 ResNet50（Bottleneck 3/4/6/3，2048 维全局池化后接 720 类头）。"""
+    def __init__(self, num_classes=720, in_ch=1):
+        super().__init__()
+        self.conv1 = nn.Conv2d(in_ch, 64, 7, 2, 3, bias=False)
+        self.bn1 = nn.BatchNorm2d(64)
+        self.relu = nn.ReLU(inplace=True)
+        self.maxpool = nn.MaxPool2d(3, 2, 1)
+        self.layer1 = self._make(64, 64, 3, 1)
+        self.layer2 = self._make(256, 128, 4, 2)
+        self.layer3 = self._make(512, 256, 6, 2)
+        self.layer4 = self._make(1024, 512, 3, 2)
+        self.avgpool = nn.AdaptiveAvgPool2d(1)
+        self.fc = nn.Linear(2048, num_classes)
+
+    def _make(self, in_ch, out_ch, blocks, stride):
+        down = None
+        if stride != 1 or in_ch != out_ch * 4:
+            down = nn.Sequential(
+                nn.Conv2d(in_ch, out_ch * 4, 1, stride, bias=False),
+                nn.BatchNorm2d(out_ch * 4),
+            )
+        layers = [Bottleneck(in_ch, out_ch, stride, down)]
+        for _ in range(1, blocks):
+            layers.append(Bottleneck(out_ch * 4, out_ch))
+        return nn.Sequential(*layers)
+
+    def forward(self, x):
+        x = self.maxpool(self.relu(self.bn1(self.conv1(x))))
+        x = self.layer4(self.layer3(self.layer2(self.layer1(x))))
+        return self.fc(self.avgpool(x).flatten(1))
+
+
 # ------------------------------------------------------------------ ConvNeXt-Tiny
 class LayerNorm2d(nn.LayerNorm):
     """对 [N,C,H,W] 在通道维做 LayerNorm（与 torchvision ConvNeXt 权重格式兼容）。"""
@@ -143,12 +201,14 @@ class ConvNeXtTiny(nn.Module):
         return self.classifier(x)
 
 
-ARCHS = ("resnet18", "resnet34", "convnext_tiny")
+ARCHS = ("resnet18", "resnet34", "resnet50", "convnext_tiny")
 
 
 def build(arch="resnet18", num_classes=720, in_ch=1):
     if arch == "resnet34":
         return ResNet34(num_classes=num_classes, in_ch=in_ch)
+    if arch == "resnet50":
+        return ResNet50(num_classes=num_classes, in_ch=in_ch)
     if arch == "convnext_tiny":
         return ConvNeXtTiny(num_classes=num_classes, in_ch=in_ch)
     return ResNet18(num_classes=num_classes, in_ch=in_ch)

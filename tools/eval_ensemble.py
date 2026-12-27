@@ -30,10 +30,10 @@ def _add(set_name, d):
         POOL[set_name][k] = d[k]
 
 
-for f in ["runs/probs_scales.npz", "runs/probs_r34_320c.npz", "runs/probs_r34_320b.npz",
-          "runs/probs_r34_320d.npz", "runs/probs_r34_384a.npz"]:
-    if os.path.exists(f):
-        _add("val", np.load(f))
+for f in sorted(glob.glob("runs/probs_*.npz")):
+    if os.path.basename(f).startswith("probs_demo_"):
+        continue
+    _add("val", np.load(f))
 for f in glob.glob("runs/probs_demo_*.npz"):
     d = np.load(f)
     for k in d.files:
