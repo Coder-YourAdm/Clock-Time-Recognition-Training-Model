@@ -60,6 +60,7 @@ def main():
     ap.add_argument("--cache", default="data/cache224", help="预解码灰度缓存目录（lo.npy）")
     ap.add_argument("--ema", type=float, default=0.0, help="权重 EMA 衰减率（0=关闭，建议 0.999）")
     ap.add_argument("--freeze", action="store_true", help="冻结主干，只训分类头")
+    ap.add_argument("--unfreeze", default="", help="部分解冻：逗号分隔的模块名前缀（如 layer3.,layer4.,fc.），其余冻结；优先于 --freeze")
     ap.add_argument("--init", default="", help="继续训练的权重（.pt）")
     ap.add_argument("--pretrained", default="runs/pretrained/resnet18.pth")
     ap.add_argument("--arch", default="resnet18", choices=list(resnet.ARCHS))
@@ -86,7 +87,12 @@ def main():
     else:
         model = resnet.load_pretrained(args.pretrained, arch=args.arch)
         print("init from ImageNet pretrained", args.pretrained, "arch", args.arch, flush=True)
-    if args.freeze:
+    if args.unfreeze:
+        prefixes = tuple(x.strip() for x in args.unfreeze.split(",") if x.strip())
+        for n, p in model.named_parameters():
+            p.requires_grad = n.startswith(prefixes)
+        print(f"[unfreeze] 仅训练前缀 {prefixes} 的参数", flush=True)
+    elif args.freeze:
         head = "classifier." if args.arch == "convnext_tiny" else "fc."
         for n, p in model.named_parameters():
             if not n.startswith(head):
