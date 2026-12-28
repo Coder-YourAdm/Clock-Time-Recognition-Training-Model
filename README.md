@@ -1,8 +1,7 @@
 # 🕰️ 指针式钟表时间识别 · Analog Clock Time Recognition
 
 <p align="center">
-  <b>从任意一张真实场景的钟表照片中读出时间，直接输出 12 小时制 <code>HH:MM</code></b><br/>
-  端到端 720 类细粒度视觉分类 · 多分辨率 / 多随机种子 / 多视图概率融合 · 纯 CPU 训练与部署
+  <img src="docs/banner.png" width="100%" alt="指针式钟表时间识别 · Banner">
 </p>
 
 <p align="center">
@@ -14,11 +13,14 @@
 </p>
 
 <p align="center">
-  <img src="docs/preview.gif" width="760" alt="推理演示">
+  <b>从任意一张真实场景的钟表照片中读出时间，直接输出 12 小时制 <code>HH:MM</code></b><br/>
+  端到端 720 类细粒度视觉分类 · 多分辨率 / 多随机种子 / 多视图概率融合 · 纯 CPU 训练与部署
 </p>
 
 <p align="center">
-  <i>演示视频由真实推理链路渲染：输入原图 → 表盘区域示意 → 预测时间 → 批量 CSV 输出</i>
+  <img src="docs/preview.gif" width="720" alt="推理演示">
+  <br/>
+  <i>演示视频由真实推理链路渲染：输入原图 → 表盘区域示意 → 预测时间 → 批量 CSV 输出（<a href="out/demo.mp4">完整 21 秒视频</a>）</i>
 </p>
 
 ---
@@ -27,6 +29,7 @@
 
 - [项目简介](#-项目简介)
 - [效果速览](#-效果速览)
+- [演示画廊](#-演示画廊)
 - [技术方案](#-技术方案)
 - [工程亮点](#-工程亮点)
 - [快速开始](#-快速开始)
@@ -68,6 +71,10 @@
 
 > 验证集 540 张与演示集 200 张互不重叠，演示集不参与任何梯度更新；融合超参数在两者上联合验证，并且只接受「两个集合同时不降」的配置。
 
+<p align="center">
+  <img src="docs/results_panels.png" width="100%" alt="误差容忍度曲线与单模型/融合对比">
+</p>
+
 ### 性能演进（12 轮系统迭代）
 
 | 阶段 | 方法 | 验证集完全正确率 |
@@ -81,6 +88,10 @@
 | 第十轮 | ResNet34 @384 / @320 再续训 + 五模型融合 | 28.89% |
 | **第十一轮（当前交付）** | 新种子 ResNet34@352（旋转增强）+ @384 再续训 + **3 权重 4 视图融合** | **29.63%** |
 | 第十二轮 | 多路续训 / 新种子 @320 / ResNet50 部分解冻 / 模型汤 / 平移 TTA / 细粒度尺度扫描 | 29.63%（平台期确认，见 §实验记录） |
+
+<p align="center">
+  <img src="docs/progress.png" width="100%" alt="11 轮验证集准确率演进曲线">
+</p>
 
 ### 与公开研究基线对照（参考）
 
@@ -97,9 +108,33 @@
 
 ---
 
+## 🎬 演示画廊
+
+<p align="center">
+  <img src="docs/reel.gif" width="700" alt="演示集预测轮播动图">
+  <br/>
+  <sub>演示集 200 张真实推理轮播：3 权重 × 4 视图概率融合 · 纯 CPU 单张约 0.38 秒</sub>
+</p>
+
+<p align="center">
+  <img src="docs/gallery.png" width="100%" alt="真实预测样例画廊">
+</p>
+
+- **完整演示视频**（约 21 秒 · 1280×720 · 25fps）：[`out/demo.mp4`](out/demo.mp4)
+- **演示集 200 张完整预测**：[`out/demo_predictions.csv`](out/demo_predictions.csv)（严格两列 `image_id,pred_time`，完全正确率 **32.50%**；视频前 8 张的 `pred_time` 与该 CSV 逐行一致）
+
+---
+
 ## 🧠 技术方案
 
 ### 整体架构
+
+<p align="center">
+  <img src="docs/architecture.png" width="100%" alt="技术架构图">
+</p>
+
+<details>
+<summary>文本版数据流</summary>
 
 ```text
 输入图片（任意尺寸 / 格式 / 背景）
@@ -117,6 +152,8 @@
         ▼
    argmax（720 类 = 12 小时 × 60 分钟）→ 12 小时制 HH:MM
 ```
+
+</details>
 
 ### 最终融合成员（3 权重 · 4 视图）
 
@@ -241,7 +278,7 @@ python infer.py --input demo_test --output pred_custom.csv \
 ├── dataset.py / preprocess.py   # 数据读取、letterbox、数据预处理
 ├── clock_core.py / locate.py    # 时钟几何先验与传统定位探索（历史分支）
 ├── make_video.py                # 由真实推理结果渲染演示视频
-├── tools/                       # 评估、融合搜索、缓存与诊断工具链（36 个脚本）
+├── tools/                       # 评估、融合搜索、缓存与诊断工具链（35 个脚本）
 │   ├── eval_checkpoint.py       # 任意检查点多视图评估 → 概率 npz
 │   ├── search_ensemble.py       # 验证+演示联合随机搜索融合权重
 │   ├── eval_ensemble.py         # 多模型融合权重对比
@@ -249,13 +286,20 @@ python infer.py --input demo_test --output pred_custom.csv \
 │   ├── soup.py                  # 模型汤（同源权重线性插值）
 │   ├── view_sweep.py            # 细粒度输入尺度扫描
 │   ├── tta_test.py              # 平移 TTA 评估
+│   ├── make_readme_assets.py    # README 展示素材生成（banner/架构/图表/画廊/动图）
 │   └── …                        # 数据分析、消融与调试脚本
 ├── runs/
 │   ├── val_ids_540.txt          # 冻结验证集 ID（540 张）
 │   └── （模型权重由 Release v1.1.0 下载放入）
 ├── docs/
 │   ├── REPORT.md                # 完整技术报告（12 轮实验 / 消融 / 误差分析 / 复现）
-│   ├── preview.gif              # README 演示动图
+│   ├── banner.png               # README 顶部横幅
+│   ├── architecture.png         # 技术架构图
+│   ├── progress.png             # 11 轮准确率演进曲线
+│   ├── results_panels.png       # 误差容忍度 + 单模型/融合对比
+│   ├── gallery.png              # 真实预测样例画廊
+│   ├── reel.gif                 # 演示集预测轮播动图
+│   ├── preview.gif              # 演示视频动图预览
 │   └── preview.png              # 封面截图
 ├── demo_test/                   # 独立演示集（200 张图片 + labels_gt.csv）
 ├── sample_test/                 # 12 张样例图，快速试跑
@@ -263,6 +307,8 @@ python infer.py --input demo_test --output pred_custom.csv \
     ├── demo_predictions.csv     # 演示集 200 张预测（32.50%）
     └── demo.mp4                 # 演示视频（约 21 秒，1280×720）
 ```
+
+> 所有展示素材（banner / 架构图 / 曲线 / 画廊 / 动图）均由 `python tools/make_readme_assets.py` 从真实权重预测与演示集一键生成，可随时重绘。
 
 ---
 
